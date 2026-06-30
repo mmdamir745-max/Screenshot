@@ -120,7 +120,6 @@
             display: none;
         }
 
-        /* Crop overlay canvas */
         #cropCanvas {
             position: absolute;
             top: 0;
@@ -230,6 +229,17 @@
         .btn-success:hover {
             background: #0a4233;
             transform: scale(0.97);
+        }
+
+        .btn-share {
+            background: #2563eb;
+            color: white;
+            border: 1px solid #2563eb;
+        }
+        .btn-share:hover {
+            background: #1d4ed8;
+            transform: scale(0.97);
+            box-shadow: 0 10px 20px rgba(37, 99, 235, 0.3);
         }
 
         .btn-outline {
@@ -348,6 +358,36 @@
             opacity: 1;
         }
 
+        /* Share toast notification */
+        .toast {
+            position: fixed;
+            bottom: 32px;
+            left: 50%;
+            transform: translateX(-50%) translateY(80px);
+            background: #0f5e4a;
+            color: white;
+            padding: 12px 28px;
+            border-radius: 60px;
+            font-size: 0.9rem;
+            font-weight: 600;
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.25);
+            z-index: 9999;
+            opacity: 0;
+            transition: all 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+            pointer-events: none;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-family: 'Inter', sans-serif;
+        }
+        .toast.show {
+            opacity: 1;
+            transform: translateX(-50%) translateY(0);
+        }
+        .toast.error {
+            background: #8b2020;
+        }
+
         @media (max-width: 700px) {
             .card {
                 padding: 20px 16px;
@@ -414,6 +454,9 @@
 </head>
 <body>
 
+    <!-- Toast notification element -->
+    <div class="toast" id="toast"></div>
+
     <div class="card">
         <div class="header">
             <h1>
@@ -430,12 +473,11 @@
             <img id="previewImage" src="" alt="preview" />
             <div id="placeholder" class="placeholder">
                 <span class="icon-big">🖼️</span>
-                <span>Click <strong>“Capture”</strong> to select a screen or window</span>
-                <span style="font-size:0.8rem; opacity:0.6;">or <strong>“Upload”</strong> an image from your device</span>
+                <span>Click <strong>"Capture"</strong> to select a screen or window</span>
+                <span style="font-size:0.8rem; opacity:0.6;">or <strong>"Upload"</strong> an image from your device</span>
             </div>
             <video id="video" style="display: none; width: 100%; border-radius: 20px;"></video>
             <canvas id="canvas" style="display: none;"></canvas>
-            <!-- Crop overlay canvas -->
             <canvas id="cropCanvas"></canvas>
             <div class="crop-hint" id="cropHint">✂️ Drag to select region</div>
         </div>
@@ -452,6 +494,7 @@
                 <input type="file" id="uploadInput" accept="image/*" style="display:none" />
                 <button class="btn btn-warning" id="cropBtn" disabled><span>✂️</span> Crop</button>
                 <button class="btn btn-outline" id="resetCropBtn" disabled><span>↺</span> Reset Crop</button>
+                <button class="btn btn-share" id="shareBtn" disabled><span>🔗</span> Share</button>
                 <button class="btn btn-success" id="saveBtn"><span>💾</span> Save</button>
                 <button class="btn btn-outline" id="copyBtn" disabled><span>📋</span> Copy</button>
                 <button class="btn btn-danger-outline" id="resetBtn"><span>⟳</span> Reset</button>
@@ -466,7 +509,7 @@
         </div>
 
         <div class="footer">
-            <span>⚡ <kbd>Capture</kbd>/<kbd>Upload</kbd> → get an image · <kbd>Crop</kbd> → drag (touch supported) · <kbd>Save</kbd>/<kbd>Copy</kbd> → use it</span>
+            <span>⚡ <kbd>Capture</kbd>/<kbd>Upload</kbd> → get an image · <kbd>Crop</kbd> → drag (touch supported) · <kbd>Share</kbd>/<kbd>Save</kbd>/<kbd>Copy</kbd> → use it</span>
             <span>🔄 <kbd>Reset</kbd> clears everything</span>
         </div>
     </div>
@@ -490,41 +533,58 @@
             const uploadInput = document.getElementById('uploadInput');
             const cropBtn = document.getElementById('cropBtn');
             const resetCropBtn = document.getElementById('resetCropBtn');
+            const shareBtn = document.getElementById('shareBtn');
             const saveBtn = document.getElementById('saveBtn');
             const copyBtn = document.getElementById('copyBtn');
             const resetBtn = document.getElementById('resetBtn');
             const statusText = document.getElementById('statusText');
             const fileNamePreview = document.getElementById('fileNamePreview');
             const previewContainer = document.getElementById('previewContainer');
+            const toastEl = document.getElementById('toast');
 
             // ----- state -----
             let mediaStream = null;
-            let capturedDataURL = null; // full image data
-            let croppedDataURL = null; // after crop (if any)
+            let capturedDataURL = null;
+            let croppedDataURL = null;
             let isCropped = false;
 
-            // crop state
             let isCropMode = false;
             let isDragging = false;
-            let startX = 0,
-                startY = 0;
-            let endX = 0,
-                endY = 0;
-            let originalImageData = null; // current working image used as source for next crop
-            let fullOriginalImageData = null; // the very first captured image, for full "Reset Crop"
+            let startX = 0, startY = 0;
+            let endX = 0, endY = 0;
+            let originalImageData = null;
+            let fullOriginalImageData = null;
+
+            // ----- toast notification -----
+            let toastTimer = null;
+            function showToast(message, isError) {
+                if (toastTimer) clearTimeout(toastTimer);
+                toastEl.textContent = message;
+                toastEl.className = 'toast' + (isError ? ' error' : '');
+                // trigger reflow for re-animation
+                void toastEl.offsetWidth;
+                toastEl.classList.add('show');
+                toastTimer = setTimeout(function() {
+                    toastEl.classList.remove('show');
+                }, 2800);
+            }
 
             // ----- helpers -----
-            function setStatus(msg, isError = false) {
+            function setStatus(msg, isError) {
                 statusText.textContent = msg;
                 statusText.style.color = isError ? '#b33a3a' : '#0b1e33';
             }
 
+            function getCleanCode() {
+                var raw = nationalCodeInput.value.trim().replace(/\s/g, '');
+                return raw.replace(/[^0-9]/g, '') || 'no_id';
+            }
+
             function updateFileNamePreview() {
-                const raw = nationalCodeInput.value.trim().replace(/\s/g, '');
-                const code = raw.replace(/[^0-9]/g, '') || 'no_id';
-                const suffix = isCropped ? '_cropped' : '';
-                const fname = `screenshot${suffix}_${code}.png`;
-                fileNamePreview.textContent = `file: ${fname}`;
+                var code = getCleanCode();
+                var suffix = isCropped ? '_cropped' : '';
+                var fname = 'screenshot' + suffix + '_' + code + '.png';
+                fileNamePreview.textContent = 'file: ' + fname;
                 return fname;
             }
 
@@ -535,10 +595,10 @@
                     placeholder.style.display = 'none';
                     video.style.display = 'none';
                     previewImg.classList.add('fade-in');
-                    // enable crop buttons
                     cropBtn.disabled = false;
                     resetCropBtn.disabled = false;
                     copyBtn.disabled = false;
+                    shareBtn.disabled = false;
                 } else {
                     previewImg.style.display = 'none';
                     placeholder.style.display = 'flex';
@@ -546,7 +606,7 @@
                     cropBtn.disabled = true;
                     resetCropBtn.disabled = true;
                     copyBtn.disabled = true;
-                    // hide crop overlay
+                    shareBtn.disabled = true;
                     cropCanvas.classList.remove('active');
                     cropCanvas.style.display = 'none';
                     cropHint.classList.remove('visible');
@@ -554,10 +614,9 @@
                 }
             }
 
-            function resetState(keepId = true) {
-                // stop stream
+            function resetState(keepId) {
                 if (mediaStream) {
-                    mediaStream.getTracks().forEach(track => track.stop());
+                    mediaStream.getTracks().forEach(function(track) { track.stop(); });
                     mediaStream = null;
                     video.srcObject = null;
                 }
@@ -584,12 +643,13 @@
                 cropBtn.disabled = true;
                 resetCropBtn.disabled = true;
                 copyBtn.disabled = true;
+                shareBtn.disabled = true;
             }
 
             // ----- capture screen -----
             async function captureScreen() {
                 if (mediaStream) {
-                    mediaStream.getTracks().forEach(track => track.stop());
+                    mediaStream.getTracks().forEach(function(track) { track.stop(); });
                     mediaStream = null;
                     video.srcObject = null;
                 }
@@ -598,15 +658,12 @@
                     setStatus('Requesting screen selection…');
 
                     if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-                        setStatus('⚠️ Screen capture isn\'t supported on this browser/device. Use “Upload” instead.', true);
+                        setStatus("⚠️ Screen capture isn't supported on this browser/device. Use \"Upload\" instead.", true);
                         return null;
                     }
 
-                    const stream = await navigator.mediaDevices.getDisplayMedia({
-                        video: {
-                            cursor: "always",
-                            displaySurface: "monitor"
-                        },
+                    var stream = await navigator.mediaDevices.getDisplayMedia({
+                        video: { cursor: "always", displaySurface: "monitor" },
                         audio: false,
                     });
 
@@ -614,7 +671,7 @@
                     video.srcObject = stream;
                     await video.play();
 
-                    await new Promise((resolve) => {
+                    await new Promise(function(resolve) {
                         if (video.readyState >= 2) {
                             resolve();
                         } else {
@@ -625,27 +682,26 @@
                     canvas.width = video.videoWidth;
                     canvas.height = video.videoHeight;
                     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-                    const dataURL = canvas.toDataURL('image/png');
+                    var dataURL = canvas.toDataURL('image/png');
                     capturedDataURL = dataURL;
-                    originalImageData = dataURL; // store for cropping
-                    fullOriginalImageData = dataURL; // keep the true original
+                    originalImageData = dataURL;
+                    fullOriginalImageData = dataURL;
                     isCropped = false;
                     croppedDataURL = null;
 
                     showPreview(dataURL);
-                    setStatus(`✅ Captured (${canvas.width}×${canvas.height})`);
+                    setStatus('✅ Captured (' + canvas.width + '×' + canvas.height + ')');
                     updateFileNamePreview();
 
                     if (mediaStream) {
-                        mediaStream.getTracks().forEach(track => track.stop());
+                        mediaStream.getTracks().forEach(function(track) { track.stop(); });
                         mediaStream = null;
                         video.srcObject = null;
                     }
 
-                    // enable crop buttons
                     cropBtn.disabled = false;
                     resetCropBtn.disabled = false;
-                    // reset crop mode
+                    shareBtn.disabled = false;
                     exitCropMode();
                     return dataURL;
                 } catch (err) {
@@ -658,7 +714,7 @@
                         setStatus('❌ Error: ' + err.message, true);
                     }
                     if (mediaStream) {
-                        mediaStream.getTracks().forEach(track => track.stop());
+                        mediaStream.getTracks().forEach(function(track) { track.stop(); });
                         mediaStream = null;
                         video.srcObject = null;
                     }
@@ -666,7 +722,7 @@
                 }
             }
 
-            // ----- upload image (fallback for browsers without screen-capture, e.g. iPad Safari) -----
+            // ----- upload image -----
             function handleUpload(file) {
                 if (!file) return;
                 if (!file.type.startsWith('image/')) {
@@ -674,10 +730,10 @@
                     return;
                 }
                 setStatus('Loading image…');
-                const reader = new FileReader();
+                var reader = new FileReader();
                 reader.onload = function(e) {
-                    const dataURL = e.target.result;
-                    const img = new Image();
+                    var dataURL = e.target.result;
+                    var img = new Image();
                     img.onload = function() {
                         capturedDataURL = dataURL;
                         originalImageData = dataURL;
@@ -686,7 +742,7 @@
                         croppedDataURL = null;
 
                         showPreview(dataURL);
-                        setStatus(`✅ Image loaded (${img.naturalWidth}×${img.naturalHeight})`);
+                        setStatus('✅ Image loaded (' + img.naturalWidth + '×' + img.naturalHeight + ')');
                         updateFileNamePreview();
                         exitCropMode();
                     };
@@ -703,10 +759,8 @@
 
             // ----- crop logic -----
             function initCropCanvas() {
-                // set crop canvas size to match preview image display size
-                const rect = previewImg.getBoundingClientRect();
-                const containerRect = previewContainer.getBoundingClientRect();
-                // we want cropCanvas to cover the preview image area exactly
+                var rect = previewImg.getBoundingClientRect();
+                var containerRect = previewContainer.getBoundingClientRect();
                 cropCanvas.width = rect.width;
                 cropCanvas.height = rect.height;
                 cropCanvas.style.width = rect.width + 'px';
@@ -717,45 +771,34 @@
                 cropCanvas.style.borderRadius = '20px';
                 cropCanvas.style.display = 'block';
                 cropCanvas.classList.add('active');
-                // draw a semi-transparent overlay
                 drawCropOverlay(0, 0, 0, 0);
             }
 
             function drawCropOverlay(x1, y1, x2, y2) {
-                const w = cropCanvas.width;
-                const h = cropCanvas.height;
+                var w = cropCanvas.width;
+                var h = cropCanvas.height;
                 cropCtx.clearRect(0, 0, w, h);
-                // dark overlay
                 cropCtx.fillStyle = 'rgba(0,0,0,0.5)';
                 cropCtx.fillRect(0, 0, w, h);
-                // clear the selected region
                 if (x1 !== x2 && y1 !== y2) {
-                    const left = Math.min(x1, x2);
-                    const right = Math.max(x1, x2);
-                    const top = Math.min(y1, y2);
-                    const bottom = Math.max(y1, y2);
+                    var left = Math.min(x1, x2);
+                    var right = Math.max(x1, x2);
+                    var top = Math.min(y1, y2);
+                    var bottom = Math.max(y1, y2);
                     cropCtx.clearRect(left, top, right - left, bottom - top);
-                    // draw border
                     cropCtx.strokeStyle = '#ffffff';
                     cropCtx.lineWidth = 2;
                     cropCtx.setLineDash([6, 6]);
                     cropCtx.strokeRect(left, top, right - left, bottom - top);
                     cropCtx.setLineDash([]);
-                    // corner handles
                     cropCtx.fillStyle = '#ffffff';
-                    const cornerSize = 8;
-                    [
-                        [left, top],
-                        [right, top],
-                        [left, bottom],
-                        [right, bottom]
-                    ].forEach(([cx, cy]) => {
+                    var cornerSize = 8;
+                    [[left, top],[right, top],[left, bottom],[right, bottom]].forEach(function(c) {
                         cropCtx.beginPath();
-                        cropCtx.arc(cx, cy, cornerSize / 2, 0, 2 * Math.PI);
+                        cropCtx.arc(c[0], c[1], cornerSize / 2, 0, 2 * Math.PI);
                         cropCtx.fill();
                     });
                 } else {
-                    // show crosshair hint
                     cropCtx.font = '14px Inter, sans-serif';
                     cropCtx.fillStyle = 'rgba(255,255,255,0.7)';
                     cropCtx.textAlign = 'center';
@@ -764,70 +807,58 @@
             }
 
             function getCropCoordinates() {
-                const imgRect = previewImg.getBoundingClientRect();
-                const containerRect = previewContainer.getBoundingClientRect();
-                // offset of cropCanvas relative to container
-                const offsetX = imgRect.left - containerRect.left;
-                const offsetY = imgRect.top - containerRect.top;
-                // convert mouse coords (relative to cropCanvas) to image natural coords
-                const naturalWidth = previewImg.naturalWidth;
-                const naturalHeight = previewImg.naturalHeight;
-                const displayWidth = imgRect.width;
-                const displayHeight = imgRect.height;
-                const scaleX = naturalWidth / displayWidth;
-                const scaleY = naturalHeight / displayHeight;
-
+                var imgRect = previewImg.getBoundingClientRect();
+                var containerRect = previewContainer.getBoundingClientRect();
+                var naturalWidth = previewImg.naturalWidth;
+                var naturalHeight = previewImg.naturalHeight;
+                var displayWidth = imgRect.width;
+                var displayHeight = imgRect.height;
+                var scaleX = naturalWidth / displayWidth;
+                var scaleY = naturalHeight / displayHeight;
                 return {
-                    offsetX,
-                    offsetY,
-                    scaleX,
-                    scaleY,
-                    naturalWidth,
-                    naturalHeight,
-                    displayWidth,
-                    displayHeight
+                    offsetX: imgRect.left - containerRect.left,
+                    offsetY: imgRect.top - containerRect.top,
+                    scaleX: scaleX,
+                    scaleY: scaleY,
+                    naturalWidth: naturalWidth,
+                    naturalHeight: naturalHeight,
+                    displayWidth: displayWidth,
+                    displayHeight: displayHeight
                 };
             }
 
             function applyCrop(x1, y1, x2, y2) {
-                // x1,y1,x2,y2 are in display coordinates relative to cropCanvas (which matches preview image display)
-                const { scaleX, scaleY, naturalWidth, naturalHeight } = getCropCoordinates();
-                const left = Math.min(x1, x2) * scaleX;
-                const right = Math.max(x1, x2) * scaleX;
-                const top = Math.min(y1, y2) * scaleY;
-                const bottom = Math.max(y1, y2) * scaleY;
+                var coords = getCropCoordinates();
+                var left = Math.min(x1, x2) * coords.scaleX;
+                var right = Math.max(x1, x2) * coords.scaleX;
+                var top = Math.min(y1, y2) * coords.scaleY;
+                var bottom = Math.max(y1, y2) * coords.scaleY;
 
-                // clamp
-                const cropX = Math.max(0, left);
-                const cropY = Math.max(0, top);
-                const cropW = Math.min(naturalWidth - cropX, right - left);
-                const cropH = Math.min(naturalHeight - cropY, bottom - top);
+                var cropX = Math.max(0, left);
+                var cropY = Math.max(0, top);
+                var cropW = Math.min(coords.naturalWidth - cropX, right - left);
+                var cropH = Math.min(coords.naturalHeight - cropY, bottom - top);
 
                 if (cropW < 5 || cropH < 5) {
                     setStatus('⚠️ Selected region too small. Try again.', true);
                     return false;
                 }
 
-                // create a temporary canvas to crop
-                const tempCanvas = document.createElement('canvas');
+                var tempCanvas = document.createElement('canvas');
                 tempCanvas.width = cropW;
                 tempCanvas.height = cropH;
-                const tempCtx = tempCanvas.getContext('2d');
-                const img = new Image();
+                var tempCtx = tempCanvas.getContext('2d');
+                var img = new Image();
                 img.onload = function() {
                     tempCtx.drawImage(img, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
-                    const croppedURL = tempCanvas.toDataURL('image/png');
+                    var croppedURL = tempCanvas.toDataURL('image/png');
                     croppedDataURL = croppedURL;
                     isCropped = true;
-                    // allow further cropping on top of this result
                     originalImageData = croppedURL;
-                    // update preview
                     showPreview(croppedURL);
-                    setStatus(`✂️ Cropped (${Math.round(cropW)}×${Math.round(cropH)})`);
+                    setStatus('✂️ Cropped (' + Math.round(cropW) + '×' + Math.round(cropH) + ')');
                     updateFileNamePreview();
-                    // exit crop mode
                     exitCropMode();
-                    // enable reset crop
                     resetCropBtn.disabled = false;
                 };
                 img.src = originalImageData;
@@ -840,14 +871,10 @@
                 isCropMode = true;
                 cropBtn.textContent = '⏹ Cancel Crop';
                 cropHint.classList.add('visible');
-                // show crop overlay
                 initCropCanvas();
-                // set initial state
                 isDragging = false;
-                startX = 0;
-                startY = 0;
-                endX = 0;
-                endY = 0;
+                startX = 0; startY = 0;
+                endX = 0; endY = 0;
                 drawCropOverlay(0, 0, 0, 0);
                 setStatus('✂️ Drag on the preview to select a region');
             }
@@ -858,16 +885,12 @@
                 cropCanvas.classList.remove('active');
                 cropCanvas.style.display = 'none';
                 cropHint.classList.remove('visible');
-                // reset crop if not applied? but we keep the crop if applied
-                // we don't clear cropped data here
                 if (!isCropped) {
-                    // if no crop applied, revert to original
                     if (originalImageData) {
                         showPreview(originalImageData);
                         setStatus('✅ Crop cancelled');
                     }
                 }
-                // remove event listeners? we'll handle via flags
                 isDragging = false;
             }
 
@@ -880,75 +903,57 @@
                 setStatus('↺ Crop reset');
                 updateFileNamePreview();
                 exitCropMode();
-                resetCropBtn.disabled = false; // still enabled but no effect
-                // disable reset crop? it's fine to keep enabled
+                resetCropBtn.disabled = false;
             }
 
             // ----- crop canvas mouse events -----
             function onCropMouseDown(e) {
                 if (!isCropMode) return;
-                const rect = cropCanvas.getBoundingClientRect();
-                const x = e.clientX - rect.left;
-                const y = e.clientY - rect.top;
-                startX = x;
-                startY = y;
-                endX = x;
-                endY = y;
+                var rect = cropCanvas.getBoundingClientRect();
+                startX = e.clientX - rect.left;
+                startY = e.clientY - rect.top;
+                endX = startX; endY = startY;
                 isDragging = true;
                 drawCropOverlay(startX, startY, endX, endY);
             }
 
             function onCropMouseMove(e) {
                 if (!isCropMode || !isDragging) return;
-                const rect = cropCanvas.getBoundingClientRect();
-                const x = e.clientX - rect.left;
-                const y = e.clientY - rect.top;
-                endX = Math.min(Math.max(x, 0), cropCanvas.width);
-                endY = Math.min(Math.max(y, 0), cropCanvas.height);
+                var rect = cropCanvas.getBoundingClientRect();
+                endX = Math.min(Math.max(e.clientX - rect.left, 0), cropCanvas.width);
+                endY = Math.min(Math.max(e.clientY - rect.top, 0), cropCanvas.height);
                 drawCropOverlay(startX, startY, endX, endY);
             }
 
             function onCropMouseUp(e) {
                 if (!isCropMode || !isDragging) return;
                 isDragging = false;
-                const rect = cropCanvas.getBoundingClientRect();
-                const x = e.clientX - rect.left;
-                const y = e.clientY - rect.top;
-                endX = Math.min(Math.max(x, 0), cropCanvas.width);
-                endY = Math.min(Math.max(y, 0), cropCanvas.height);
-                // apply crop if area is big enough
-                const dx = Math.abs(endX - startX);
-                const dy = Math.abs(endY - startY);
+                var rect = cropCanvas.getBoundingClientRect();
+                endX = Math.min(Math.max(e.clientX - rect.left, 0), cropCanvas.width);
+                endY = Math.min(Math.max(e.clientY - rect.top, 0), cropCanvas.height);
+                var dx = Math.abs(endX - startX);
+                var dy = Math.abs(endY - startY);
                 if (dx > 10 && dy > 10) {
                     applyCrop(startX, startY, endX, endY);
                 } else {
                     setStatus('⚠️ Region too small. Try again.', true);
-                    // redraw overlay without selection
                     drawCropOverlay(0, 0, 0, 0);
                 }
-                // exit crop mode automatically after crop
-                // but applyCrop already calls exitCropMode on success
-                // if crop failed, we stay in crop mode
             }
 
-            // ----- touch equivalents (mobile/tablet support) -----
+            // ----- touch equivalents -----
             function getTouchPoint(e) {
-                const touch = e.touches[0] || e.changedTouches[0];
-                const rect = cropCanvas.getBoundingClientRect();
-                return {
-                    x: touch.clientX - rect.left,
-                    y: touch.clientY - rect.top
-                };
+                var touch = e.touches[0] || e.changedTouches[0];
+                var rect = cropCanvas.getBoundingClientRect();
+                return { x: touch.clientX - rect.left, y: touch.clientY - rect.top };
             }
 
             function onCropTouchStart(e) {
                 if (!isCropMode) return;
-                e.preventDefault(); // stop page scroll while selecting
-                const { x, y } = getTouchPoint(e);
-                startX = x;
-                startY = y;
-                endX = x;
-                endY = y;
+                e.preventDefault();
+                var pt = getTouchPoint(e);
+                startX = pt.x; startY = pt.y;
+                endX = pt.x; endY = pt.y;
                 isDragging = true;
                 drawCropOverlay(startX, startY, endX, endY);
             }
@@ -956,9 +961,9 @@
             function onCropTouchMove(e) {
                 if (!isCropMode || !isDragging) return;
                 e.preventDefault();
-                const { x, y } = getTouchPoint(e);
-                endX = Math.min(Math.max(x, 0), cropCanvas.width);
-                endY = Math.min(Math.max(y, 0), cropCanvas.height);
+                var pt = getTouchPoint(e);
+                endX = Math.min(Math.max(pt.x, 0), cropCanvas.width);
+                endY = Math.min(Math.max(pt.y, 0), cropCanvas.height);
                 drawCropOverlay(startX, startY, endX, endY);
             }
 
@@ -966,8 +971,8 @@
                 if (!isCropMode || !isDragging) return;
                 e.preventDefault();
                 isDragging = false;
-                const dx = Math.abs(endX - startX);
-                const dy = Math.abs(endY - startY);
+                var dx = Math.abs(endX - startX);
+                var dy = Math.abs(endY - startY);
                 if (dx > 10 && dy > 10) {
                     applyCrop(startX, startY, endX, endY);
                 } else {
@@ -976,26 +981,116 @@
                 }
             }
 
-            // attach events to cropCanvas
             cropCanvas.addEventListener('mousedown', onCropMouseDown);
             window.addEventListener('mousemove', onCropMouseMove);
             window.addEventListener('mouseup', onCropMouseUp);
-
-            // touch (mobile/tablet)
             cropCanvas.addEventListener('touchstart', onCropTouchStart, { passive: false });
             window.addEventListener('touchmove', onCropTouchMove, { passive: false });
             window.addEventListener('touchend', onCropTouchEnd, { passive: false });
 
-            // ----- save -----
-            function saveScreenshot() {
-                let imageToSave = isCropped ? croppedDataURL : capturedDataURL;
-                if (!imageToSave) {
-                    setStatus('⚠️ No screenshot to save. Click “Capture” first.', true);
+            // ----- dataURL to Blob -----
+            function dataURLtoBlob(dataURL) {
+                var parts = dataURL.split(',');
+                var mime = parts[0].match(/:(.*?);/)[1];
+                var bstr = atob(parts[1]);
+                var n = bstr.length;
+                var u8arr = new Uint8Array(n);
+                for (var i = 0; i < n; i++) {
+                    u8arr[i] = bstr.charCodeAt(i);
+                }
+                return new Blob([u8arr], { type: mime });
+            }
+
+            // ----- share with national code -----
+            async function shareScreenshot() {
+                var imageToShare = isCropped ? croppedDataURL : capturedDataURL;
+                if (!imageToShare) {
+                    setStatus('⚠️ No screenshot to share. Click "Capture" first.', true);
+                    showToast('⚠️ ابتدا یک اسکرین‌شات بگیرید', true);
                     return;
                 }
 
-                let raw = nationalCodeInput.value.trim().replace(/\s/g, '');
-                let code = raw.replace(/[^0-9]/g, '');
+                var code = getCleanCode();
+                if (code === 'no_id') {
+                    setStatus('⚠️ Please enter a numeric ID (کدملی) first.', true);
+                    showToast('⚠️ کدملی را وارد کنید', true);
+                    nationalCodeInput.focus();
+                    return;
+                }
+
+                var suffix = isCropped ? '_cropped' : '';
+                var fname = 'screenshot' + suffix + '_' + code + '.png';
+                var shareText = '📷 اسکرین‌شات — کدملی: ' + code;
+
+                // Check if Web Share API is available
+                if (navigator.share && navigator.canShare) {
+                    try {
+                        var blob = dataURLtoBlob(imageToShare);
+                        var file = new File([blob], fname, { type: 'image/png' });
+
+                        var shareData = {
+                            title: 'ScreenSnap — ' + code,
+                            text: shareText,
+                            files: [file]
+                        };
+
+                        // Test if sharing files is supported
+                        if (navigator.canShare(shareData)) {
+                            setStatus('🔗 Opening share dialog…');
+                            await navigator.share(shareData);
+                            setStatus('✅ Shared successfully!');
+                            showToast('✅ با موفقیت به اشتراک گذاشته شد');
+                            return;
+                        }
+                    } catch (err) {
+                        if (err.name === 'AbortError') {
+                            setStatus('↺ Share cancelled');
+                            return;
+                        }
+                        console.warn('Share with files failed, falling back:', err);
+                    }
+                }
+
+                // Fallback 1: try sharing text only (no file)
+                if (navigator.share) {
+                    try {
+                        await navigator.share({
+                            title: 'ScreenSnap — ' + code,
+                            text: shareText
+                        });
+                        setStatus('✅ Text shared!');
+                        showToast('✅ متن به اشتراک گذاشته شد');
+                        return;
+                    } catch (err) {
+                        if (err.name === 'AbortError') {
+                            setStatus('↺ Share cancelled');
+                            return;
+                        }
+                        console.warn('Text share failed, falling back:', err);
+                    }
+                }
+
+                // Fallback 2: download the file as a fallback
+                setStatus('⚠️ Share API not supported. Downloading instead…', true);
+                showToast('⚠️ مرورگر پشتیبانی نمی‌کند — فایل دانلود شد', true);
+                var link = document.createElement('a');
+                link.href = imageToShare;
+                link.download = fname;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+            }
+
+            // ----- save -----
+            function saveScreenshot() {
+                var imageToSave = isCropped ? croppedDataURL : capturedDataURL;
+                if (!imageToSave) {
+                    setStatus('⚠️ No screenshot to save. Click "Capture" first.', true);
+                    return;
+                }
+
+                var raw = nationalCodeInput.value.trim().replace(/\s/g, '');
+                var code = raw.replace(/[^0-9]/g, '');
                 if (code.length === 0) {
                     setStatus('⚠️ Please enter a numeric ID (digits only).', true);
                     return;
@@ -1005,63 +1100,63 @@
                     return;
                 }
 
-                const suffix = isCropped ? '_cropped' : '';
-                const fname = `screenshot${suffix}_${code}.png`;
-                const link = document.createElement('a');
+                var suffix = isCropped ? '_cropped' : '';
+                var fname = 'screenshot' + suffix + '_' + code + '.png';
+                var link = document.createElement('a');
                 link.href = imageToSave;
                 link.download = fname;
                 document.body.appendChild(link);
                 link.click();
                 document.body.removeChild(link);
 
-                setStatus(`✅ Saved as “${fname}”`);
-                fileNamePreview.textContent = `file: ${fname}`;
+                setStatus('✅ Saved as "' + fname + '"');
+                fileNamePreview.textContent = 'file: ' + fname;
             }
 
             // ----- copy to clipboard -----
             async function copyToClipboard() {
-                const imageToCopy = isCropped ? croppedDataURL : capturedDataURL;
+                var imageToCopy = isCropped ? croppedDataURL : capturedDataURL;
                 if (!imageToCopy) {
-                    setStatus('⚠️ No screenshot to copy. Click “Capture” first.', true);
+                    setStatus('⚠️ No screenshot to copy. Click "Capture" first.', true);
                     return;
                 }
                 try {
-                    const res = await fetch(imageToCopy);
-                    const blob = await res.blob();
+                    var res = await fetch(imageToCopy);
+                    var blob = await res.blob();
                     await navigator.clipboard.write([
-                        new ClipboardItem({ [blob.type]: blob })
+                        new ClipboardItem({ 'image/png': blob })
                     ]);
                     setStatus('📋 Copied to clipboard!');
+                    showToast('📋 کپی شد');
                 } catch (err) {
                     console.error('Copy error:', err);
                     setStatus('❌ Copy failed (browser may not support this).', true);
+                    showToast('❌ کپی نشد', true);
                 }
             }
 
             // ----- event listeners -----
-            captureBtn.addEventListener('click', async () => {
+            captureBtn.addEventListener('click', async function() {
                 await captureScreen();
-                // if we have a capture, enable crop
                 if (capturedDataURL) {
                     cropBtn.disabled = false;
                     resetCropBtn.disabled = false;
+                    shareBtn.disabled = false;
                 }
             });
 
-            uploadBtn.addEventListener('click', () => {
+            uploadBtn.addEventListener('click', function() {
                 uploadInput.click();
             });
 
-            uploadInput.addEventListener('change', (e) => {
-                const file = e.target.files && e.target.files[0];
+            uploadInput.addEventListener('change', function(e) {
+                var file = e.target.files && e.target.files[0];
                 handleUpload(file);
-                // allow choosing the same file again later
                 uploadInput.value = '';
             });
 
-            cropBtn.addEventListener('click', () => {
+            cropBtn.addEventListener('click', function() {
                 if (isCropMode) {
-                    // cancel crop
                     exitCropMode();
                     if (!isCropped && originalImageData) {
                         showPreview(originalImageData);
@@ -1073,20 +1168,20 @@
             });
 
             resetCropBtn.addEventListener('click', resetCrop);
-
+            shareBtn.addEventListener('click', shareScreenshot);
             saveBtn.addEventListener('click', saveScreenshot);
             copyBtn.addEventListener('click', copyToClipboard);
 
-            resetBtn.addEventListener('click', () => {
+            resetBtn.addEventListener('click', function() {
                 resetState(false);
                 cropBtn.disabled = true;
                 resetCropBtn.disabled = true;
+                shareBtn.disabled = true;
             });
 
             nationalCodeInput.addEventListener('input', updateFileNamePreview);
 
-            // keyboard shortcuts
-            document.addEventListener('keydown', (e) => {
+            document.addEventListener('keydown', function(e) {
                 if (e.key === 'Enter' && e.target === nationalCodeInput) {
                     updateFileNamePreview();
                 }
@@ -1095,6 +1190,7 @@
                     resetState(false);
                     cropBtn.disabled = true;
                     resetCropBtn.disabled = true;
+                    shareBtn.disabled = true;
                 }
                 if (e.key === 'Escape' && isCropMode) {
                     exitCropMode();
@@ -1113,22 +1209,19 @@
                 setStatus('Ready');
                 cropBtn.disabled = true;
                 resetCropBtn.disabled = true;
+                shareBtn.disabled = true;
             }
             init();
 
-            // ----- cleanup -----
             window.addEventListener('beforeunload', function() {
                 if (mediaStream) {
-                    mediaStream.getTracks().forEach(track => track.stop());
+                    mediaStream.getTracks().forEach(function(track) { track.stop(); });
                 }
             });
 
-            // handle resize to reposition crop canvas
-            window.addEventListener('resize', () => {
+            window.addEventListener('resize', function() {
                 if (isCropMode) {
-                    // re-init crop canvas
                     initCropCanvas();
-                    // redraw overlay
                     if (isDragging) {
                         drawCropOverlay(startX, startY, endX, endY);
                     } else {
